@@ -1,0 +1,16 @@
+{
+  "name": "offline-field-map",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@12.10.1",
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @fieldmap/api test && pnpm --filter @fieldmap/web test",
+    "db:migrate": "${PSQL:-/opt/homebrew/opt/postgresql@18/bin/psql} \"$DATABASE_URL\" -f db/migrations/001_init.sql",
+    "db:seed": "${PSQL:-/opt/homebrew/opt/postgresql@18/bin/psql} \"$DATABASE_URL\" -f db/seed.sql",
+    "db:reset": "${PSQL:-/opt/homebrew/opt/postgresql@18/bin/psql} \"$DATABASE_URL\" -f db/reset.sql && ${PSQL:-/opt/homebrew/opt/postgresql@18/bin/psql} \"$DATABASE_URL\" -f db/migrations/001_init.sql && ${PSQL:-/opt/homebrew/opt/postgresql@18/bin/psql} \"$DATABASE_URL\" -f db/seed.sql",
+    "tiles:extract": "pmtiles extract --bbox=72.85,33.50,73.25,33.80 --maxzoom=15 \"${PMTILES_URL:-https://build.protomaps.com/$(date +%Y%m%d).pmtiles}\" apps/web/public/tiles/islamabad.pmtiles"
+  }
+}

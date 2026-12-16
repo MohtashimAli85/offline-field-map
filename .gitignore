@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.next/
+.env
+.DS_Store
+*.tsbuildinfo
+.env*.local
+apps/web/public/sw*
+apps/web/public/swe-worker*
+START-HERE.md
+LEARNING.md
+briefs/
