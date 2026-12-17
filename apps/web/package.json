@@ -14,6 +14,7 @@
     "@serwist/next": "^9.6.0",
     "@ui-sdk/core": "0.1.0-beta.25",
     "@ui-sdk/react": "0.1.0-beta.25",
+    "driver.js": "^1.14.0",
     "leaflet": "^1.9.4",
     "next": "^16.1.0",
     "pmtiles": "^4.5.0",

@@ -34,3 +34,48 @@ body {
 .leaflet-container {
   font-family: inherit;
 }
+
+.driver-popover.planner-tour {
+  max-width: 320px;
+  padding: 16px;
+  border-radius: 8px;
+  color: var(--ink);
+  font-family: inherit;
+}
+
+.planner-tour .driver-popover-title {
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.planner-tour .driver-popover-description {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.planner-tour .driver-popover-progress-text {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.planner-tour .driver-popover-footer button {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-shadow: none;
+}
+
+.planner-tour .driver-popover-footer .driver-popover-next-btn {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}

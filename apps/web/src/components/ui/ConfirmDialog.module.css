@@ -7,10 +7,10 @@
 
 .content {
   position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
   width: min(calc(100vw - 32px), 420px);
+  height: fit-content;
+  margin: auto;
   padding: 20px;
   border: 1px solid #d9ded7;
   border-radius: 12px;

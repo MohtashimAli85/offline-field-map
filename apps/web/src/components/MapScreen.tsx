@@ -1,10 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import L, { type Map as LeafletMap } from 'leaflet';
 import { leafletLayer } from 'protomaps-leaflet';
 import '@geoman-io/leaflet-geoman-free';
 import '@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css';
+import 'driver.js/dist/driver.css';
 import {
   Circle,
   CircleMarker,
@@ -23,6 +25,7 @@ import type {
 } from '@/lib/types';
 import { api } from '@/lib/api';
 import { bboxFromBounds, formatKm } from '@/lib/geo';
+import { startTour } from '@/lib/tour';
 import { addPending, clearPending, readPending, type PendingWrite } from '@/lib/outbox';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
@@ -36,6 +39,7 @@ import { TextareaField } from './ui/TextareaField';
 import { ToastProvider, useToast } from './ui/Toast';
 import styles from './MapScreen.module.css';
 
+const TOUR_SEEN_KEY = 'fieldmap:tour-seen';
 const CENTER: [number, number] = [33.6844, 73.0479];
 const CATEGORY_COLORS: Record<PlaceCategory, string> = {
   launch_site: '#2e6b4f',
@@ -148,7 +152,6 @@ function Screen() {
   const [activeTab, setActiveTab] = useState('plan');
   const [online, setOnline] = useState(true);
   const [pending, setPending] = useState<PendingWrite[]>([]);
-  const [introDismissed, setIntroDismissed] = useState(true);
   const [drawMode, setDrawMode] = useState<DrawMode | null>(null);
   const drawModeRef = useRef<DrawMode | null>(null);
   const [drawVertexCount, setDrawVertexCount] = useState(0);
@@ -156,6 +159,7 @@ function Screen() {
   const [drawName, setDrawName] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
   const drawPreviewRef = useRef<L.Layer | null>(null);
+  const tourRef = useRef<ReturnType<typeof startTour> | null>(null);
   const drawNameInputRef = useRef<HTMLInputElement | null>(null);
 
   const setError = (key: string, error: unknown) => {
@@ -228,10 +232,11 @@ function Screen() {
     loadPlacesRef.current = loadPlaces;
   }, [refreshAll, loadPlaces]);
 
+  useEffect(() => () => tourRef.current?.destroy(), []);
+
   useEffect(() => {
     setOnline(navigator.onLine);
     setPending(readPending());
-    setIntroDismissed(window.localStorage.getItem('fieldmap:intro-dismissed') === '1');
     const goOnline = () => setOnline(true);
     const goOffline = () => setOnline(false);
     window.addEventListener('online', goOnline);
@@ -766,10 +771,19 @@ function Screen() {
     }
   };
 
-  const dismissIntro = () => {
-    window.localStorage.setItem('fieldmap:intro-dismissed', '1');
-    setIntroDismissed(true);
+  const openGuide = () => {
+    cancelDraw();
+    setPickMode(null);
+    window.localStorage.setItem(TOUR_SEEN_KEY, '1');
+    flushSync(() => setPanelOpen(true));
+    tourRef.current = startTour((tab) => flushSync(() => changeTab(tab)));
   };
+
+  useEffect(() => {
+    if (!mapReady || window.localStorage.getItem(TOUR_SEEN_KEY)) return;
+    const timer = setTimeout(openGuide, 800);
+    return () => clearTimeout(timer);
+  }, [mapReady]);
 
   const statusLine = drawMode
     ? `Drawing ${drawMode === 'Polygon' ? 'survey zone' : 'flight path'} · click to add points · Esc to cancel`
@@ -836,7 +850,7 @@ function Screen() {
         )}
       </MapContainer>
 
-      <aside className={`${styles.panel} ${panelOpen ? '' : styles.collapsed}`}>
+      <aside data-tour="panel" className={`${styles.panel} ${panelOpen ? '' : styles.collapsed}`}>
         <div className={styles.panelHeader}>
           <div>
             <p className={styles.eyebrow}>Field operations</p>
@@ -844,24 +858,25 @@ function Screen() {
             <p className={styles.subtitle}>Drone survey planning · Islamabad / Rawalpindi</p>
           </div>
           <div className={styles.headerActions}>
-            <Badge tone={online ? 'success' : 'danger'}>{online ? 'Online' : 'Offline'}</Badge>
-            <Button variant="secondary" className={styles.menuButton} onClick={() => setPanelOpen((prev) => !prev)}>
-              {panelOpen ? 'Hide' : 'Menu'}
-            </Button>
+            <span data-tour="status">
+              <Badge tone={online ? 'success' : 'danger'}>{online ? 'Online' : 'Offline'}</Badge>
+            </span>
+            <div className={styles.panelActions} data-tour="panel-actions">
+              <Button variant="secondary" className={styles.panelAction} onClick={openGuide}>Guide</Button>
+              <Button
+                variant="secondary"
+                className={styles.panelAction}
+                aria-expanded={panelOpen}
+                aria-controls="planner-panel-body"
+                onClick={() => setPanelOpen((prev) => !prev)}
+              >
+                {panelOpen ? 'Hide' : 'Show'}
+              </Button>
+            </div>
           </div>
         </div>
 
-        <div className={styles.panelBody}>
-          {!introDismissed && (
-            <Card className={styles.intro}>
-              <p className={styles.introTitle}>Plan drone surveys that still work offline.</p>
-              <p className={styles.introText}>Mark launch sites and no-fly hazards, draw survey zones and flight paths, then check what is near a point in the field.</p>
-              <div className={styles.inlineActions}>
-                <Button variant="secondary" onClick={dismissIntro}>Got it</Button>
-              </div>
-            </Card>
-          )}
-
+        <div id="planner-panel-body" className={styles.panelBody}>
           <Tabs value={activeTab} onValueChange={changeTab}>
             <TabsList ariaLabel="Planner sections">
               <TabsTab value="plan">Plan</TabsTab>
@@ -931,7 +946,7 @@ function Screen() {
                 </Card>
               )}
 
-              <section className={styles.section}>
+              <section className={styles.section} data-tour="add-point">
                 <div className={styles.sectionHead}>
                   <h2 className={styles.sectionTitle}>Add point</h2>
                 </div>
@@ -955,7 +970,7 @@ function Screen() {
                 {errors.plan && !pendingDraw && <p className={`${styles.status} ${styles.error}`}>{errors.plan}</p>}
               </section>
 
-              <section className={styles.section}>
+              <section className={styles.section} data-tour="draw">
                 <div className={styles.sectionHead}>
                   <h2 className={styles.sectionTitle}>Draw on map</h2>
                 </div>
@@ -1052,7 +1067,7 @@ function Screen() {
             </TabsPanel>
 
             <TabsPanel value="nearby" className={styles.tabPanel}>
-              <section className={styles.section}>
+              <section className={styles.section} data-tour="nearby">
                 <div className={styles.sectionHead}>
                   <h2 className={styles.sectionTitle}>Search near</h2>
                 </div>

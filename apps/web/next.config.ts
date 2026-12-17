@@ -1,14 +1,8 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import withSerwistInit from '@serwist/next';
 import type { NextConfig } from 'next';
 
-const appShellRevision = createHash('sha256')
-  .update(readFileSync('src/app/layout.tsx'))
-  .update(readFileSync('src/app/page.tsx'))
-  .update(readFileSync('src/components/MapScreen.tsx'))
-  .update(readFileSync('src/components/MapScreen.module.css'))
-  .digest('hex');
+const appShellRevision = randomUUID();
 
 const withSerwist = withSerwistInit({
   swSrc: 'src/app/sw.ts',

@@ -229,9 +229,10 @@ Walk-through:
 | `apps/web/src/lib/api.ts` | Typed `fetch` wrapper for every API endpoint |
 | `apps/web/src/lib/types.ts` | `Feature`, `FeatureCollection` and property types |
 | `apps/web/src/lib/geo.ts` | `bboxFromBounds` and `formatKm` |
+| `apps/web/src/lib/tour.ts` | Guided tour steps, built with driver.js; opens on the first visit and from the Guide button |
 | `apps/web/src/lib/outbox.ts` | `readPending`, `addPending`, `clearPending` in `fieldmap:outbox` |
 | `apps/web/src/lib/*.test.ts` | Vitest unit tests for the API client and GeoJSON helpers |
-| `apps/web/next.config.ts` | `withSerwistInit`, disabled outside production; app-shell revision |
+| `apps/web/next.config.ts` | `withSerwistInit`, disabled outside production; new app-shell revision on every build |
 | `apps/web/vitest.config.ts` | Vitest config |
 | `apps/web/public/tiles/islamabad.pmtiles` | Extracted Protomaps vector basemap for the field area |
 | `apps/web/public/sw.js` | Generated service worker output — do not edit by hand |
