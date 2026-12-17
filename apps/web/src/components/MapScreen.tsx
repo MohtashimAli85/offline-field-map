@@ -41,6 +41,10 @@ import styles from './MapScreen.module.css';
 
 const TOUR_SEEN_KEY = 'fieldmap:tour-seen';
 const CENTER: [number, number] = [33.6844, 73.0479];
+const MAP_BOUNDS: [[number, number], [number, number]] = [
+  [33.5, 72.85],
+  [33.8, 73.25],
+];
 const CATEGORY_COLORS: Record<PlaceCategory, string> = {
   launch_site: '#2e6b4f',
   checkpoint: '#c98f2b',
@@ -132,6 +136,7 @@ function Screen() {
   const [routes, setRoutes] = useState<RouteFeature[]>([]);
   const [routeConflicts, setRouteConflicts] = useState<Record<string, PlaceFeature[]>>({});
   const [nearResults, setNearResults] = useState<NearResult[]>([]);
+  const [nearEmpty, setNearEmpty] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState<PlaceFeature[]>([]);
 
   const [loading, setLoading] = useState({ places: false, areas: false, routes: false, search: false, save: false });
@@ -284,10 +289,7 @@ function Screen() {
     const offlineLayer = leafletLayer({
       url: '/tiles/islamabad.pmtiles',
       flavor: 'light',
-      bounds: [
-        [33.5, 72.85],
-        [33.8, 73.25],
-      ],
+      bounds: MAP_BOUNDS,
       maxDataZoom: 15,
       maxNativeZoom: 15,
       maxZoom: 18,
@@ -649,8 +651,8 @@ function Screen() {
     }
     if (pickMode === 'search') {
       setSearchPoint([lat, lng]);
-      setErrors((prev) => ({ ...prev, search: null }));
       setPickMode(null);
+      void runSearch([lat, lng]);
     }
   };
 
@@ -692,6 +694,10 @@ function Screen() {
     const [lat, lng] = point;
     setLoading((prev) => ({ ...prev, search: true }));
     setErrors((prev) => ({ ...prev, search: null }));
+    setNearResults([]);
+    setNearEmpty(null);
+    const insideMap = L.latLngBounds(MAP_BOUNDS).contains(point);
+    if (insideMap) mapRef.current?.fitBounds(L.latLng(point).toBounds(radius * 2), { padding: [20, 20] });
     try {
       const data = await api.near(lat, lng, radius);
       const results = data.features.map((feature) => {
@@ -699,6 +705,13 @@ function Screen() {
         return { id: feature.id, ...feature.properties, lat: plat, lng: plng };
       });
       setNearResults(results);
+      if (results.length === 0) {
+        setNearEmpty(
+          insideMap
+            ? `No points within ${(radius / 1000).toFixed(1)} km. Try a larger radius or another centre.`
+            : 'This location is outside the Islamabad / Rawalpindi map, and no points are nearby. Click “Pick search centre” and choose a place on the map.',
+        );
+      }
     } catch (error) {
       setError('search', error);
     } finally {
@@ -707,6 +720,7 @@ function Screen() {
   };
 
   const useGeolocation = () => {
+    setPickMode(null);
     if (!navigator.geolocation) {
       setErrors((prev) => ({ ...prev, search: 'Geolocation is not available' }));
       return;
@@ -799,7 +813,7 @@ function Screen() {
   };
 
   return (
-    <div className={styles.screen}>
+    <div className={`${styles.screen} ${pickMode ? styles.picking : ''}`}>
       <MapContainer
         className={styles.map}
         center={CENTER}
@@ -1084,6 +1098,7 @@ function Screen() {
                   <Button variant={pickMode === 'search' ? 'primary' : 'secondary'} onClick={() => startPick('search')}>Pick search centre</Button>
                   <Button variant="secondary" onClick={useGeolocation}>Use my location</Button>
                 </div>
+                {pickMode === 'search' && statusLine && <p className={styles.statusLine}>{statusLine}</p>}
                 {searchPoint && (
                   <div className={styles.inlineActions}>
                     <Button onClick={() => void runSearch(searchPoint)} disabled={loading.search}>
@@ -1094,6 +1109,7 @@ function Screen() {
                 {searchPoint && <p className={styles.hint}>Centre: {searchPoint[0].toFixed(5)}, {searchPoint[1].toFixed(5)}</p>}
                 {loading.search && <p className={styles.hint}>Searching…</p>}
                 {errors.search && <p className={`${styles.status} ${styles.error}`}>{errors.search}</p>}
+                {nearEmpty && <p className={styles.statusLine} role="status">{nearEmpty}</p>}
                 {nearResults.length > 0 && (
                   <ul className={styles.resultList}>
                     {nearResults.map((result) => (
