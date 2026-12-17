@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Client } from 'pg';
 
@@ -25,8 +25,12 @@ export default async function globalSetup(): Promise<void> {
   const client = new Client({ connectionString: url });
   await client.connect();
   const root = resolve(process.cwd(), '../..');
+  const migrationsDir = resolve(root, 'db/migrations');
+  const migrations = readdirSync(migrationsDir).filter((file) => file.endsWith('.sql')).sort();
   await client.query(readFileSync(resolve(root, 'db/reset.sql'), 'utf8'));
-  await client.query(readFileSync(resolve(root, 'db/migrations/001_init.sql'), 'utf8'));
+  for (const migration of migrations) {
+    await client.query(readFileSync(resolve(migrationsDir, migration), 'utf8'));
+  }
   await client.query(readFileSync(resolve(root, 'db/seed.sql'), 'utf8'));
   await client.end();
 }

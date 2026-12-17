@@ -1,0 +1,31 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.neutral {
+  background: #f0eeea;
+  color: #4f5c54;
+}
+
+.success {
+  background: #e5f2ea;
+  color: #216242;
+}
+
+.warning {
+  background: #fff3d6;
+  color: #7a4e0f;
+}
+
+.danger {
+  background: #fdeceb;
+  color: #972e31;
+}

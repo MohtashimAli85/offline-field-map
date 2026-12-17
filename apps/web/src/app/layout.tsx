@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import 'leaflet/dist/leaflet.css';
+import '@ui-sdk/core/web.css';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Field Map',
-  description: 'Offline-ready field mapping with PostGIS',
+  title: 'Survey Planner',
+  description: 'Drone survey planning for field teams, offline-ready',
 };
 
 export default function RootLayout({

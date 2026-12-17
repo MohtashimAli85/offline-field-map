@@ -66,4 +66,12 @@ export class AreasService {
     );
     return toFeatureCollection(result.rows);
   }
+
+  async remove(id: number) {
+    const result = await this.pool.query('DELETE FROM areas WHERE id = $1 RETURNING id', [id]);
+    if (result.rowCount === 0) {
+      throw new NotFoundException(`Area ${id} not found`);
+    }
+    return { deleted: true, id };
+  }
 }

@@ -17,9 +17,11 @@ export type FeatureCollection<P = Record<string, unknown>> = {
   features: Feature<P>[];
 };
 
+export type PlaceCategory = 'launch_site' | 'checkpoint' | 'no_fly';
+
 export type PlaceProperties = {
   name: string;
-  category: 'site' | 'checkpoint' | 'hazard';
+  category: PlaceCategory;
   notes?: string | null;
 };
 

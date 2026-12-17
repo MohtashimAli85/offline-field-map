@@ -26,9 +26,9 @@ describe('api client', () => {
   });
 
   it('builds the places query string from params', async () => {
-    await api.places({ bbox: '1,2,3,4', category: 'site' });
+    await api.places({ bbox: '1,2,3,4', category: 'launch_site' });
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://example.test/places?bbox=1%2C2%2C3%2C4&category=site',
+      'http://example.test/places?bbox=1%2C2%2C3%2C4&category=launch_site',
       undefined,
     );
   });
@@ -45,7 +45,7 @@ describe('api client', () => {
     fetchMock.mockResolvedValue(jsonResponse({ type: 'Feature', properties: {} }, 201));
     await api.createPlace({
       name: 'Test',
-      category: 'site',
+      category: 'launch_site',
       lng: 73,
       lat: 33.7,
     });
@@ -54,7 +54,7 @@ describe('api client', () => {
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body as string)).toEqual({
       name: 'Test',
-      category: 'site',
+      category: 'launch_site',
       lng: 73,
       lat: 33.7,
     });

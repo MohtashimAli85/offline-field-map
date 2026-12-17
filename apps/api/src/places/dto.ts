@@ -17,7 +17,7 @@ export class BboxQueryDto {
   bbox?: string;
 
   @IsOptional()
-  @IsIn(['site', 'checkpoint', 'hazard'])
+  @IsIn(['launch_site', 'checkpoint', 'no_fly'])
   category?: string;
 }
 
@@ -42,7 +42,7 @@ export class CreatePlaceDto {
   @IsNotEmpty()
   name!: string;
 
-  @IsIn(['site', 'checkpoint', 'hazard'])
+  @IsIn(['launch_site', 'checkpoint', 'no_fly'])
   category!: string;
 
   @IsOptional()

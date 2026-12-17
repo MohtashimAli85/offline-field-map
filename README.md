@@ -1,8 +1,8 @@
-# Offline Field Map
+# Survey Planner
 
-A full-stack GIS app for recording field observations around Islamabad and Rawalpindi. PostGIS stores points, polygons and lines; a NestJS API turns them into GeoJSON; a Next.js + Leaflet map draws them and keeps working with the network off.
+A full-stack GIS app for planning drone surveys around Islamabad and Rawalpindi. PostGIS stores launch sites, checkpoints, no-fly points, survey zones and flight paths; a NestJS API turns them into GeoJSON; a Next.js + Leaflet map draws them and keeps working without internet.
 
-It exists so a field worker can load the map once, collect data offline, and have those edits sync when signal returns — while every layer stays small enough to walk through in a GIS / full-stack interview.
+It exists so a field team can load the map once, plan a survey offline, and have edits sync when signal returns — while every layer stays small enough to walk through in a GIS / full-stack interview.
 
 [![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
 
@@ -17,6 +17,18 @@ Desktop, online (seed layers, legend, online badge):
 Desktop, offline (the same layers served from the service-worker cache):
 
 ![Desktop offline](docs/screenshots/desktop-offline.png)
+
+Plan tab, drawing a survey zone:
+
+![Drawing a survey zone](docs/screenshots/desktop-plan.png)
+
+Data tab, listing every point, survey zone and flight path:
+
+![Data tab](docs/screenshots/desktop-data.png)
+
+Flight path warning when a no-fly point is within 300 m:
+
+![Flight path conflict warning](docs/screenshots/desktop-conflicts.png)
 
 Mobile (panel becomes a bottom sheet):
 
@@ -94,7 +106,7 @@ Walk-through:
 4. `PlacesService.near` filters with `ST_DWithin` on geography, computes `distance_m` with `ST_Distance`, and sorts by it.
 5. The results are drawn as a radius circle, purple rings and a distance list.
 
-### 3. Draw an area
+### 3. Draw a survey zone
 
 ```mermaid
 sequenceDiagram
@@ -103,11 +115,12 @@ sequenceDiagram
   participant M as MapScreen.tsx
   participant API as NestJS POST /areas
   participant DB as PostGIS areas table
-  U->>M: click Draw area
-  M->>G: map.pm.enableDraw Polygon, finishOn dblclick
-  U->>G: draw vertices, double-click to finish
+  U->>M: click Draw survey zone
+  M->>G: map.pm.enableDraw Polygon
+  U->>G: draw vertices, double-click or Finish
   G-->>M: pm:create event with toGeoJSON geometry
-  M->>U: window.prompt for the area name
+  M->>M: show inline name form in panel
+  U->>M: Save
   M->>API: POST /areas with name and GeoJSON Polygon
   API->>DB: ST_GeomFromGeoJSON, then ST_IsValid and ST_IsValidReason
   DB-->>API: valid, so INSERT with ST_SetSRID 4326
@@ -116,8 +129,8 @@ sequenceDiagram
 
 Walk-through:
 
-1. `startDraw('Polygon')` enables Geoman's polygon tool with double-click finish.
-2. The `pm:create` handler reads `layer.toGeoJSON().geometry` and asks for a name with `window.prompt`.
+1. `startDraw('Polygon')` enables Geoman's polygon tool from the panel (no floating toolbar).
+2. The `pm:create` handler reads `layer.toGeoJSON().geometry` and shows an inline name form in the panel.
 3. `api.createArea` posts `{ name, geometry }`; `CreateAreaDto` checks the body shape.
 4. `AreasService.create` rejects anything that is not a `Polygon`, runs `ST_IsValid`, and returns a 400 with the reason when it fails.
 5. A valid polygon is inserted with `ST_SetSRID(ST_GeomFromGeoJSON($2), 4326)` and the returned `area_m2` drives the popup.
@@ -268,18 +281,23 @@ pnpm build
 
 ## API
 
-Every endpoint returns GeoJSON: list endpoints return a `FeatureCollection`, create endpoints a single `Feature`. `DELETE /places/:id` returns `{ "deleted": true, "id": ... }`.
+Every endpoint returns GeoJSON: list endpoints return a `FeatureCollection`, create endpoints a single `Feature`. Deletes return `{ "deleted": true, "id": ... }`.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| GET | `/places?bbox=&category=` | Places in the viewport, optionally filtered to `site`, `checkpoint` or `hazard` |
-| GET | `/places/near?lat=&lng=&radius=` | Places within `radius` metres (max 50000), nearest first, with numeric `distance_m` |
-| POST | `/places` | Create a place with `{ name, category, notes?, lng, lat }` |
-| DELETE | `/places/:id` | Delete a place; 404 if the id is missing |
-| GET | `/areas` | Areas with numeric `area_m2` in square metres |
-| POST | `/areas` | Create an area from a GeoJSON Polygon; 400 when `ST_IsValid` fails |
-| GET | `/areas/:id/places` | Places fully inside an area, via `ST_Within`; 404 for a missing area |
-| GET | `/routes` | Routes with numeric `length_m` in metres |
-| POST | `/routes` | Create a route from a GeoJSON LineString |
+| GET | `/places?bbox=&category=` | Points in the viewport, optionally filtered to `launch_site`, `checkpoint` or `no_fly` |
+| GET | `/places/near?lat=&lng=&radius=` | Points within `radius` metres (max 50000), nearest first, with numeric `distance_m` |
+| POST | `/places` | Create a point with `{ name, category, notes?, lng, lat }` |
+| DELETE | `/places/:id` | Delete a point; 404 if the id is missing |
+| GET | `/areas` | Survey zones with numeric `area_m2` in square metres |
+| POST | `/areas` | Create a survey zone from a GeoJSON Polygon; 400 when `ST_IsValid` fails |
+| GET | `/areas/:id/places` | Points fully inside a survey zone, via `ST_Within`; 404 for a missing area |
+| DELETE | `/areas/:id` | Delete a survey zone; 404 if the id is missing |
+| GET | `/routes` | Flight paths with numeric `length_m` in metres |
+| POST | `/routes` | Create a flight path from a GeoJSON LineString |
+| GET | `/routes/:id/conflicts` | No-fly points within 300 m of a flight path, via `ST_DWithin` on geography |
+| DELETE | `/routes/:id` | Delete a flight path; 404 if the id is missing |
 
-See `LEARNING.md` for the exact SQL and TypeScript behind each concept, plus interview-style questions and answers.
+## UI components
+
+The panel UI is built from small components in `apps/web/src/components/ui/` (Button, Tabs, TextField, Textarea, Select, Slider, Badge, Card, Dialog, Toast, Sheet). They are composed on top of `@ui-sdk/react` and `@ui-sdk/core` behaviours for focus, keyboard interaction, ARIA and open/close state, and styled with plain CSS modules.

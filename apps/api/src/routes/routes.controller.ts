@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post } from '@nestjs/common';
 import { CreateRouteDto } from './dto';
 import { RoutesService } from './routes.service';
 
@@ -14,5 +14,15 @@ export class RoutesController {
   @Post()
   create(@Body() body: CreateRouteDto) {
     return this.routes.create(body);
+  }
+
+  @Get(':id/conflicts')
+  conflicts(@Param('id', ParseIntPipe) id: number) {
+    return this.routes.conflicts(id);
+  }
+
+  @Delete(':id')
+  remove(@Param('id', ParseIntPipe) id: number) {
+    return this.routes.remove(id);
   }
 }

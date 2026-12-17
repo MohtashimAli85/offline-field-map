@@ -1,0 +1,63 @@
+.field {
+  display: grid;
+}
+
+.slider {
+  display: grid;
+  gap: 8px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2a22;
+}
+
+.value {
+  font-size: 13px;
+  color: #66736a;
+  font-variant-numeric: tabular-nums;
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+}
+
+.track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: #d9ded7;
+}
+
+.indicator {
+  position: absolute;
+  height: 100%;
+  border-radius: inherit;
+  background: #2e6b4f;
+}
+
+.thumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border: 2px solid #2e6b4f;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(31 42 34 / 18%);
+}
+
+.thumb:has(:focus-visible) {
+  outline: 2px solid #2e6b4f;
+  outline-offset: 2px;
+}

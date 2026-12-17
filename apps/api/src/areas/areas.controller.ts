@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post } from '@nestjs/common';
 import { AreasService } from './areas.service';
 import { CreateAreaDto } from './dto';
 
@@ -19,5 +19,10 @@ export class AreasController {
   @Get(':id/places')
   placesInside(@Param('id', ParseIntPipe) id: number) {
     return this.areas.placesInside(id);
+  }
+
+  @Delete(':id')
+  remove(@Param('id', ParseIntPipe) id: number) {
+    return this.areas.remove(id);
   }
 }

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import 'reflect-metadata';
+import '@nestjs/core';
 import { createApp } from './app';
 
 async function bootstrap() {

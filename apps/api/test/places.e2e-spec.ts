@@ -26,17 +26,17 @@ describe('places (e2e)', () => {
     const features = response.body.features as Feature[];
     const names = features.map((feature) => feature.properties.name);
     expect(response.body.type).toBe('FeatureCollection');
-    expect(names).toContain('Rawalpindi Railway Station');
-    expect(names).not.toContain('Faisal Mosque');
+    expect(names).toContain('Rawalpindi Railway Station checkpoint');
+    expect(names).not.toContain('Faisal Mosque launch site');
   });
 
   it('filters places by category', async () => {
     const response = await request(app.getHttpServer())
-      .get('/places?category=hazard')
+      .get('/places?category=no_fly')
       .expect(200);
     const features = response.body.features as Feature[];
     expect(features).toHaveLength(1);
-    expect(features[0].properties.name).toBe('PIMS Hospital');
+    expect(features[0].properties.name).toBe('PIMS helipad no-fly zone');
   });
 
   it('returns nearest places first with numeric distance_m', async () => {
@@ -45,7 +45,7 @@ describe('places (e2e)', () => {
       .expect(200);
     const features = response.body.features as Feature[];
     expect(features.length).toBeGreaterThan(1);
-    expect(features[0].properties.name).toBe('Faisal Mosque');
+    expect(features[0].properties.name).toBe('Faisal Mosque launch site');
     for (const feature of features) {
       expect(typeof feature.properties.distance_m).toBe('number');
     }
@@ -68,7 +68,7 @@ describe('places (e2e)', () => {
   it('creates and deletes a place', async () => {
     const created = await request(app.getHttpServer())
       .post('/places')
-      .send({ name: 'E2E Test Place', category: 'site', lng: 73.02, lat: 33.71 })
+      .send({ name: 'E2E Test Place', category: 'launch_site', lng: 73.02, lat: 33.71 })
       .expect(201);
     expect(created.body.type).toBe('Feature');
     expect(created.body.properties.name).toBe('E2E Test Place');

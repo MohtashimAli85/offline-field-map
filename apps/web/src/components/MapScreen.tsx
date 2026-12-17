@@ -9,6 +9,7 @@ import {
   Circle,
   CircleMarker,
   MapContainer,
+  Marker,
   useMap,
   useMapEvents,
 } from 'react-leaflet';
@@ -16,25 +17,69 @@ import type {
   AreaProperties,
   Feature,
   GeoJsonGeometry,
+  PlaceCategory,
   PlaceProperties,
   RouteProperties,
 } from '@/lib/types';
 import { api } from '@/lib/api';
 import { bboxFromBounds, formatKm } from '@/lib/geo';
 import { addPending, clearPending, readPending, type PendingWrite } from '@/lib/outbox';
+import { Badge } from './ui/Badge';
+import { Button } from './ui/Button';
+import { Card } from './ui/Card';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { SelectField } from './ui/SelectField';
+import { SliderField } from './ui/SliderField';
+import { Tabs, TabsPanel, TabsList, TabsTab } from './ui/Tabs';
+import { TextField } from './ui/TextField';
+import { TextareaField } from './ui/TextareaField';
+import { ToastProvider, useToast } from './ui/Toast';
 import styles from './MapScreen.module.css';
 
 const CENTER: [number, number] = [33.6844, 73.0479];
-const CATEGORY_COLORS: Record<string, string> = {
-  site: '#2e6b4f',
+const CATEGORY_COLORS: Record<PlaceCategory, string> = {
+  launch_site: '#2e6b4f',
   checkpoint: '#c98f2b',
-  hazard: '#a63d40',
+  no_fly: '#a63d40',
 };
+const CATEGORY_LABELS: Record<PlaceCategory, string> = {
+  launch_site: 'Launch site',
+  checkpoint: 'Checkpoint',
+  no_fly: 'No-fly hazard',
+};
+const CATEGORY_OPTIONS = (Object.keys(CATEGORY_LABELS) as PlaceCategory[]).map((value) => ({
+  value,
+  label: CATEGORY_LABELS[value],
+}));
 
 type PlaceFeature = Feature<PlaceProperties & { distance_m?: number }>;
 type AreaFeature = Feature<AreaProperties>;
 type RouteFeature = Feature<RouteProperties>;
-type NearResult = PlaceProperties & { distance_m: number; id?: number | string };
+type NearResult = PlaceProperties & { distance_m: number; id?: number | string; lat: number; lng: number };
+type DrawMode = 'Polygon' | 'LineString';
+type PickMode = 'point' | 'search' | null;
+type PendingDraw = { mode: DrawMode; geometry: GeoJsonGeometry } | null;
+type DeleteTarget =
+  | { kind: 'point'; id: number; name: string }
+  | { kind: 'zone'; id: number; name: string }
+  | { kind: 'flight-path'; id: number; name: string }
+  | null;
+
+function formatFlightTime(lengthM: number): string {
+  const totalSeconds = Math.round(lengthM / 10);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function categoryLabel(category: string): string {
+  return CATEGORY_LABELS[category as PlaceCategory] ?? category;
+}
+
+function pointCoords(feature: PlaceFeature): [number, number] {
+  const [lng, lat] = feature.geometry.coordinates as [number, number];
+  return [lat, lng];
+}
 
 function MapBridge({ onReady }: { onReady: (map: LeafletMap) => void }) {
   const map = useMap();
@@ -44,11 +89,7 @@ function MapBridge({ onReady }: { onReady: (map: LeafletMap) => void }) {
   return null;
 }
 
-function ClickBridge({
-  onClick,
-}: {
-  onClick: (lat: number, lng: number) => void;
-}) {
+function ClickBridge({ onClick }: { onClick: (lat: number, lng: number) => void }) {
   useMapEvents({
     click(event) {
       onClick(event.latlng.lat, event.latlng.lng);
@@ -70,19 +111,22 @@ function geoJsonLayer(
   return layer;
 }
 
-export default function MapScreen() {
+function Screen() {
   const mapRef = useRef<LeafletMap | null>(null);
-  const geomanReady = useRef(false);
-  const drawFinishRef = useRef<((geometry: GeoJsonGeometry) => void) | null>(null);
   const placesLayer = useRef<L.LayerGroup | null>(null);
   const areasLayer = useRef<L.LayerGroup | null>(null);
   const routesLayer = useRef<L.LayerGroup | null>(null);
   const highlightLayer = useRef<L.LayerGroup | null>(null);
+  const placeMarkers = useRef<Map<string, L.CircleMarker>>(new Map());
+  const areaLayers = useRef<Map<string, L.Layer>>(new Map());
+  const routeLayers = useRef<Map<string, L.Layer>>(new Map());
   const [mapReady, setMapReady] = useState(false);
+  const { show } = useToast();
 
   const [places, setPlaces] = useState<PlaceFeature[]>([]);
   const [areas, setAreas] = useState<AreaFeature[]>([]);
   const [routes, setRoutes] = useState<RouteFeature[]>([]);
+  const [routeConflicts, setRouteConflicts] = useState<Record<string, PlaceFeature[]>>({});
   const [nearResults, setNearResults] = useState<NearResult[]>([]);
   const [highlighted, setHighlighted] = useState<PlaceFeature[]>([]);
 
@@ -92,18 +136,27 @@ export default function MapScreen() {
     areas: null,
     routes: null,
     search: null,
-    save: null,
+    plan: null,
+    data: null,
   });
 
-  const [pickingPlace, setPickingPlace] = useState(false);
-  const [form, setForm] = useState({ name: '', category: 'site', notes: '', lng: 0, lat: 0 });
+  const [pickMode, setPickMode] = useState<PickMode>(null);
+  const [form, setForm] = useState({ name: '', category: 'launch_site' as PlaceCategory, notes: '', lng: 0, lat: 0 });
   const [searchPoint, setSearchPoint] = useState<[number, number] | null>(null);
   const [radius, setRadius] = useState(2000);
   const [panelOpen, setPanelOpen] = useState(true);
-  const [activeOverlays, setActiveOverlays] = useState({ places: true, areas: true, routes: true });
+  const [activeTab, setActiveTab] = useState('plan');
   const [online, setOnline] = useState(true);
   const [pending, setPending] = useState<PendingWrite[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
+  const [introDismissed, setIntroDismissed] = useState(true);
+  const [drawMode, setDrawMode] = useState<DrawMode | null>(null);
+  const drawModeRef = useRef<DrawMode | null>(null);
+  const [drawVertexCount, setDrawVertexCount] = useState(0);
+  const [pendingDraw, setPendingDraw] = useState<PendingDraw>(null);
+  const [drawName, setDrawName] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
+  const drawPreviewRef = useRef<L.Layer | null>(null);
+  const drawNameInputRef = useRef<HTMLInputElement | null>(null);
 
   const setError = (key: string, error: unknown) => {
     const message = error instanceof Error ? error.message : 'Something went wrong';
@@ -144,6 +197,18 @@ export default function MapScreen() {
     try {
       const data = await api.routes();
       setRoutes(data.features);
+      const entries = await Promise.all(
+        data.features.map(async (feature) => {
+          if (feature.id === undefined) return [String(feature.id), []] as const;
+          try {
+            const conflicts = await api.conflicts(Number(feature.id));
+            return [String(feature.id), conflicts.features] as const;
+          } catch {
+            return [String(feature.id), []] as const;
+          }
+        }),
+      );
+      setRouteConflicts(Object.fromEntries(entries));
     } catch (error) {
       setError('routes', error);
     } finally {
@@ -156,10 +221,17 @@ export default function MapScreen() {
     void loadAreas();
     void loadRoutes();
   }, [loadPlaces, loadAreas, loadRoutes]);
+  const refreshAllRef = useRef(refreshAll);
+  const loadPlacesRef = useRef(loadPlaces);
+  useEffect(() => {
+    refreshAllRef.current = refreshAll;
+    loadPlacesRef.current = loadPlaces;
+  }, [refreshAll, loadPlaces]);
 
   useEffect(() => {
     setOnline(navigator.onLine);
     setPending(readPending());
+    setIntroDismissed(window.localStorage.getItem('fieldmap:intro-dismissed') === '1');
     const goOnline = () => setOnline(true);
     const goOffline = () => setOnline(false);
     window.addEventListener('online', goOnline);
@@ -176,23 +248,17 @@ export default function MapScreen() {
       if (event.data?.type !== 'OUTBOX_SYNCED') return;
       clearPending();
       setPending([]);
-      setToast('Queued changes synced');
+      show('Queued changes synced');
       refreshAll();
     };
     navigator.serviceWorker.addEventListener('message', onMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
-  }, [refreshAll]);
+  }, [refreshAll, show]);
 
   useEffect(() => {
     if (!online || pending.length === 0 || !('serviceWorker' in navigator)) return;
     navigator.serviceWorker.controller?.postMessage({ type: 'FLUSH_OUTBOX' });
   }, [online, pending.length]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4000);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -218,9 +284,13 @@ export default function MapScreen() {
         [33.8, 73.25],
       ],
       maxDataZoom: 15,
+      maxNativeZoom: 15,
+      maxZoom: 18,
+      minZoom: 10,
+      keepBuffer: 4,
       attribution:
         '&copy; <a href="https://protomaps.com">Protomaps</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    }) as unknown as L.Layer;
+    } as L.GridLayerOptions & { url: string; flavor: string; maxDataZoom: number }) as unknown as L.Layer;
     const onlineLayer = L.tileLayer(
       'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
       {
@@ -236,55 +306,26 @@ export default function MapScreen() {
         'OpenStreetMap (online)': onlineLayer,
       },
       {
-        Places: groups.places,
-        Areas: groups.areas,
-        Routes: groups.routes,
+        Points: groups.places,
+        'Survey zones': groups.areas,
+        'Flight paths': groups.routes,
       },
       { collapsed: false, position: 'topright' },
     ).addTo(map);
 
     const zoomControl = L.control.zoom({ position: 'topright' }).addTo(map);
-
-    groups.places.on('add remove', () => {
-      setActiveOverlays((prev) => ({ ...prev, places: map.hasLayer(groups.places) }));
-    });
-    groups.areas.on('add remove', () => {
-      setActiveOverlays((prev) => ({ ...prev, areas: map.hasLayer(groups.areas) }));
-    });
-    groups.routes.on('add remove', () => {
-      setActiveOverlays((prev) => ({ ...prev, routes: map.hasLayer(groups.routes) }));
-    });
-
-    refreshAll();
+    refreshAllRef.current();
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onMoveEnd = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => void loadPlaces(bboxFromBounds(map.getBounds())), 300);
+      timer = setTimeout(() => void loadPlacesRef.current(bboxFromBounds(map.getBounds())), 300);
     };
     map.on('moveend', onMoveEnd);
-
-    map.pm.addControls({
-      position: 'topright',
-      drawMarker: false,
-      drawCircleMarker: false,
-      drawCircle: false,
-      drawRectangle: false,
-      drawText: false,
-      editMode: false,
-      dragMode: false,
-      cutMode: false,
-      rotateMode: false,
-      scaleMode: false,
-      snapMode: false,
-      removalMode: false,
-    });
-    geomanReady.current = true;
 
     return () => {
       if (timer) clearTimeout(timer);
       map.off('moveend', onMoveEnd);
-      map.pm.removeControls();
       map.removeControl(layerControl);
       map.removeControl(zoomControl);
       offlineLayer.remove();
@@ -294,26 +335,27 @@ export default function MapScreen() {
       groups.routes.remove();
       groups.highlight.remove();
     };
-  }, [mapReady, refreshAll, loadPlaces]);
+  }, [mapReady]);
 
   useEffect(() => {
     const layer = placesLayer.current;
     if (!layer) return;
     layer.clearLayers();
+    placeMarkers.current.clear();
     for (const feature of places) {
       const [lng, lat] = feature.geometry.coordinates as [number, number];
       const color = CATEGORY_COLORS[feature.properties.category] ?? '#2e6b4f';
-      L.circleMarker([lat, lng], {
+      const marker = L.circleMarker([lat, lng], {
         radius: 8,
         color: '#fff',
         weight: 2,
         fillColor: color,
         fillOpacity: 1,
-      })
-        .bindPopup(
-          `<p class="${styles.popupTitle}">${feature.properties.name}</p><p class="${styles.popupMeta}">${feature.properties.category}${feature.properties.notes ? ` · ${feature.properties.notes}` : ''}</p>`,
-        )
-        .addTo(layer);
+      }).bindPopup(
+        `<p class="${styles.popupTitle}">${feature.properties.name}</p><p class="${styles.popupMeta}">${categoryLabel(feature.properties.category)}${feature.properties.notes ? ` · ${feature.properties.notes}` : ''}</p>`,
+      );
+      marker.addTo(layer);
+      placeMarkers.current.set(String(feature.id), marker);
     }
   }, [places]);
 
@@ -321,8 +363,9 @@ export default function MapScreen() {
     const layer = areasLayer.current;
     if (!layer) return;
     layer.clearLayers();
+    areaLayers.current.clear();
     for (const feature of areas) {
-      geoJsonLayer(
+      const geoLayer = geoJsonLayer(
         feature.geometry,
         { color: '#2e6b4f', weight: 2, fillOpacity: 0.12 },
         (child) => {
@@ -337,13 +380,15 @@ export default function MapScreen() {
             meta.textContent = `${(feature.properties.area_m2 / 1_000_000).toFixed(3)} km²`;
             const button = document.createElement('button');
             button.className = styles.popupButton;
-            button.textContent = 'Places inside';
+            button.type = 'button';
+            button.textContent = 'Points inside';
             button.addEventListener('click', () => void showPlacesInside(feature));
             node.append(title, meta, button);
             return node;
           });
         },
       ).addTo(layer);
+      areaLayers.current.set(String(feature.id), geoLayer);
     }
   }, [areas]);
 
@@ -351,14 +396,31 @@ export default function MapScreen() {
     const layer = routesLayer.current;
     if (!layer) return;
     layer.clearLayers();
+    routeLayers.current.clear();
     for (const feature of routes) {
-      geoJsonLayer(feature.geometry, { color: '#c98f2b', weight: 4 }, (child) => {
-        (child as L.Path).bindPopup(
-          `<p class="${styles.popupTitle}">${feature.properties.name}</p><p class="${styles.popupMeta}">${formatKm(feature.properties.length_m)}</p>`,
-        );
+      const geoLayer = geoJsonLayer(feature.geometry, { color: '#c98f2b', weight: 4 }, (child) => {
+        (child as L.Path).bindPopup(() => {
+          const conflicts = routeConflicts[String(feature.id)] ?? [];
+          const node = document.createElement('div');
+          const title = document.createElement('p');
+          title.className = styles.popupTitle;
+          title.textContent = feature.properties.name;
+          const meta = document.createElement('p');
+          meta.className = styles.popupMeta;
+          meta.textContent = `${formatKm(feature.properties.length_m)} · ${formatFlightTime(feature.properties.length_m)} at 10 m/s`;
+          node.append(title, meta);
+          if (conflicts.length > 0) {
+            const badge = document.createElement('p');
+            badge.className = styles.conflictBadge;
+            badge.textContent = `Warning: within 300 m of ${conflicts.length} no-fly point${conflicts.length === 1 ? '' : 's'}`;
+            node.append(badge);
+          }
+          return node;
+        });
       }).addTo(layer);
+      routeLayers.current.set(String(feature.id), geoLayer);
     }
-  }, [routes]);
+  }, [routes, routeConflicts]);
 
   useEffect(() => {
     const layer = highlightLayer.current;
@@ -382,6 +444,83 @@ export default function MapScreen() {
     mapRef.current?.fitBounds(L.latLngBounds(bounds), { padding: [60, 60] });
   }, [highlighted]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const handler = (event: L.LeafletEvent) => {
+      const layer = (event as L.LeafletEvent & { layer?: L.Layer & { toGeoJSON?: () => GeoJSON.Feature; setStyle?: (s: L.PathOptions) => void } }).layer;
+      const geojson = layer?.toGeoJSON?.();
+      if (!geojson || !drawMode || !layer) return;
+      map.pm.disableDraw();
+      if (drawPreviewRef.current) {
+        map.removeLayer(drawPreviewRef.current);
+        drawPreviewRef.current = null;
+      }
+      layer.setStyle?.({ color: '#2e6b4f', weight: 3, dashArray: '8 6', fillOpacity: 0.08 });
+      drawPreviewRef.current = layer;
+      setPendingDraw({ mode: drawMode, geometry: geojson.geometry as GeoJsonGeometry });
+      drawModeRef.current = null;
+      setDrawMode(null);
+      setDrawVertexCount(0);
+    };
+    map.on('pm:create', handler);
+    return () => {
+      map.off('pm:create', handler);
+    };
+  }, [mapReady, drawMode]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const onDrawStart = (event: L.LeafletEvent) => {
+      if (!drawModeRef.current) return;
+      setDrawVertexCount(0);
+      const working = (event as L.LeafletEvent & { workingLayer?: L.Layer }).workingLayer as
+        | (L.Layer & { on?: (n: string, fn: () => void) => void; off?: (n: string, fn: () => void) => void })
+        | undefined;
+      if (!working?.on) return;
+      const onAdded = () => setDrawVertexCount((n) => n + 1);
+      const onRemoved = () => setDrawVertexCount((n) => Math.max(0, n - 1));
+      working.on('pm:vertexadded', onAdded);
+      working.on('pm:vertexremoved', onRemoved);
+      const cleanup = () => {
+        working.off?.('pm:vertexadded', onAdded);
+        working.off?.('pm:vertexremoved', onRemoved);
+        map.off('pm:drawend', cleanup);
+        map.off('pm:create', cleanup);
+      };
+      map.on('pm:drawend', cleanup);
+      map.on('pm:create', cleanup);
+    };
+    map.on('pm:drawstart', onDrawStart);
+    return () => {
+      map.off('pm:drawstart', onDrawStart);
+    };
+  }, [mapReady]);
+
+  useEffect(() => {
+    if (!pickMode && !drawMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (drawMode) {
+        cancelDraw();
+        return;
+      }
+      setPickMode(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pickMode, drawMode]);
+
+  useEffect(() => {
+    if (!pendingDraw) return;
+    const input = document.querySelector<HTMLInputElement>('[data-draw-name-wrap="true"] input');
+    if (input) {
+      input.focus();
+      input.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [pendingDraw]);
+
   const showPlacesInside = async (feature: AreaFeature) => {
     setErrors((prev) => ({ ...prev, search: null }));
     setHighlighted([]);
@@ -389,85 +528,130 @@ export default function MapScreen() {
       const data = await api.areasPlaces(Number(feature.id));
       setHighlighted(data.features);
       if (data.features.length === 0) {
-        setErrors((prev) => ({ ...prev, search: 'No places inside this area' }));
+        setErrors((prev) => ({ ...prev, search: 'No points inside this survey zone' }));
       }
     } catch (error) {
       setError('search', error);
     }
   };
 
-  const startDraw = (mode: 'Polygon' | 'LineString') => {
+  const clearDrawPreview = () => {
     const map = mapRef.current;
-    if (!map) {
-      setErrors((prev) => ({ ...prev, save: 'Map is not ready' }));
-      return;
+    if (map && drawPreviewRef.current) {
+      map.removeLayer(drawPreviewRef.current);
+      drawPreviewRef.current = null;
     }
-    setErrors((prev) => ({ ...prev, save: null }));
-    map.pm.enableDraw(mode === 'Polygon' ? 'Polygon' : 'Line', {
-      finishOn: 'dblclick',
-    });
-    drawFinishRef.current = async (geometry) => {
-      drawFinishRef.current = null;
-      map.pm.disableDraw();
-      const name = window.prompt(
-        mode === 'Polygon' ? 'Name for this area' : 'Name for this route',
-      );
-      if (!name) return;
-      setLoading((prev) => ({ ...prev, save: true }));
-      try {
-        if (mode === 'Polygon') {
-          await api.createArea({ name, geometry });
-          await loadAreas();
-        } else {
-          await api.createRoute({ name, geometry });
-          await loadRoutes();
-        }
-      } catch (error) {
-        if (!navigator.onLine) {
-          setPending((prev) => [
-            ...prev,
-            addPending({
-              kind: mode === 'Polygon' ? 'area' : 'route',
-              name,
-            }),
-          ]);
-        } else {
-          setError('save', error);
-        }
-      } finally {
-        setLoading((prev) => ({ ...prev, save: false }));
-      }
-    };
   };
 
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !geomanReady.current) return;
-    const handler = (event: L.LeafletEvent) => {
-      const layer = (event as L.LeafletEvent & {
-        layer?: { toGeoJSON?: () => GeoJSON.Feature };
-      }).layer;
-      const geojson = layer?.toGeoJSON?.();
-      if (geojson) void drawFinishRef.current?.(geojson.geometry as GeoJsonGeometry);
-    };
-    map.on('pm:create', handler);
-    return () => {
-      map.off('pm:create', handler);
-    };
-  }, [mapReady]);
+  const startPick = (mode: Exclude<PickMode, null>) => {
+    cancelDraw();
+    clearDrawPreview();
+    setPendingDraw(null);
+    setDrawName('');
+    setPickMode((current) => (current === mode ? null : mode));
+  };
 
-  const handleMapClick = (lat: number, lng: number) => {
-    if (pickingPlace) {
-      setForm((prev) => ({ ...prev, lat, lng }));
-      setPickingPlace(false);
+  const startDraw = (mode: DrawMode) => {
+    const map = mapRef.current;
+    if (!map) return;
+    setErrors((prev) => ({ ...prev, plan: null }));
+    setPickMode(null);
+    clearDrawPreview();
+    setPendingDraw(null);
+    setDrawName('');
+    setDrawVertexCount(0);
+    if (map.pm.globalDrawModeEnabled()) {
+      map.pm.disableDraw();
+    }
+    drawModeRef.current = mode;
+    setDrawMode(mode);
+    map.pm.enableDraw(mode === 'Polygon' ? 'Polygon' : 'Line');
+  };
+
+  const cancelDraw = () => {
+    const map = mapRef.current;
+    if (map?.pm.globalDrawModeEnabled()) {
+      map.pm.disableDraw();
+    }
+    drawModeRef.current = null;
+    setDrawMode(null);
+    setDrawVertexCount(0);
+  };
+
+  const finishDraw = () => {
+    const map = mapRef.current as (LeafletMap & { pm?: { Draw?: Record<string, { _finishShape?: () => void }> } }) | null;
+    if (!map || !drawMode) return;
+    const key = drawMode === 'Polygon' ? 'Polygon' : 'Line';
+    const drawer = map.pm?.Draw?.[key];
+    if (drawer?._finishShape) {
+      drawer._finishShape();
+    }
+  };
+
+  const undoDraw = () => {
+    const map = mapRef.current as (LeafletMap & { pm?: { Draw?: Record<string, { _removeLastVertex?: () => void }> } }) | null;
+    if (!map || !drawMode) return;
+    const key = drawMode === 'Polygon' ? 'Polygon' : 'Line';
+    const drawer = map.pm?.Draw?.[key];
+    if (drawer?._removeLastVertex) {
+      drawer._removeLastVertex();
+    }
+  };
+
+  const savePendingDraw = async () => {
+    if (!pendingDraw || !drawName.trim()) {
+      setErrors((prev) => ({ ...prev, plan: 'Enter a name before saving' }));
       return;
     }
-    setSearchPoint([lat, lng]);
+    setLoading((prev) => ({ ...prev, save: true }));
+    setErrors((prev) => ({ ...prev, plan: null }));
+    try {
+      if (pendingDraw.mode === 'Polygon') {
+        await api.createArea({ name: drawName.trim(), geometry: pendingDraw.geometry });
+        await loadAreas();
+      } else {
+        await api.createRoute({ name: drawName.trim(), geometry: pendingDraw.geometry });
+        await loadRoutes();
+      }
+      clearDrawPreview();
+      setPendingDraw(null);
+      setDrawName('');
+      setActiveTab('data');
+    } catch (error) {
+      if (!navigator.onLine) {
+        setPending((prev) => [
+          ...prev,
+          addPending({ kind: pendingDraw.mode === 'Polygon' ? 'area' : 'route', name: drawName.trim() }),
+        ]);
+        clearDrawPreview();
+        setPendingDraw(null);
+        setDrawName('');
+      } else {
+        setError('plan', error);
+      }
+    } finally {
+      setLoading((prev) => ({ ...prev, save: false }));
+    }
+  };
+
+  const handleMapClick = (lat: number, lng: number) => {
+    if (drawMode) return;
+    if (pickMode === 'point') {
+      setForm((prev) => ({ ...prev, lat, lng }));
+      setErrors((prev) => ({ ...prev, plan: null }));
+      setPickMode(null);
+      return;
+    }
+    if (pickMode === 'search') {
+      setSearchPoint([lat, lng]);
+      setErrors((prev) => ({ ...prev, search: null }));
+      setPickMode(null);
+    }
   };
 
   const submitPlace = async () => {
     if (!form.name.trim() || !form.lat || !form.lng) {
-      setErrors((prev) => ({ ...prev, save: 'Pick a point on the map and enter a name' }));
+      setErrors((prev) => ({ ...prev, plan: 'Pick a point on the map and enter a name' }));
       return;
     }
     const payload = {
@@ -478,11 +662,12 @@ export default function MapScreen() {
       lat: form.lat,
     };
     setLoading((prev) => ({ ...prev, save: true }));
-    setErrors((prev) => ({ ...prev, save: null }));
+    setErrors((prev) => ({ ...prev, plan: null }));
     try {
       await api.createPlace(payload);
       setForm((prev) => ({ ...prev, name: '', notes: '' }));
       await loadPlaces();
+      setActiveTab('data');
     } catch (error) {
       if (!navigator.onLine) {
         setPending((prev) => [
@@ -491,7 +676,7 @@ export default function MapScreen() {
         ]);
         setForm((prev) => ({ ...prev, name: '', notes: '' }));
       } else {
-        setError('save', error);
+        setError('plan', error);
       }
     } finally {
       setLoading((prev) => ({ ...prev, save: false }));
@@ -504,12 +689,11 @@ export default function MapScreen() {
     setErrors((prev) => ({ ...prev, search: null }));
     try {
       const data = await api.near(lat, lng, radius);
-      setNearResults(
-        data.features.map((feature) => ({
-          id: feature.id,
-          ...feature.properties,
-        })),
-      );
+      const results = data.features.map((feature) => {
+        const [plng, plat] = feature.geometry.coordinates as [number, number];
+        return { id: feature.id, ...feature.properties, lat: plat, lng: plng };
+      });
+      setNearResults(results);
     } catch (error) {
       setError('search', error);
     } finally {
@@ -524,15 +708,80 @@ export default function MapScreen() {
     }
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const point: [number, number] = [
-          position.coords.latitude,
-          position.coords.longitude,
-        ];
+        const point: [number, number] = [position.coords.latitude, position.coords.longitude];
         setSearchPoint(point);
         void runSearch(point);
       },
       () => setErrors((prev) => ({ ...prev, search: 'Geolocation permission denied' })),
     );
+  };
+
+  const focusPlace = (feature: PlaceFeature) => {
+    const [lat, lng] = pointCoords(feature);
+    mapRef.current?.flyTo([lat, lng], 15);
+    const marker = placeMarkers.current.get(String(feature.id));
+    marker?.openPopup();
+  };
+
+  const focusArea = (feature: AreaFeature) => {
+    const layer = areaLayers.current.get(String(feature.id));
+    if (!layer) return;
+    const bounds = (layer as L.FeatureGroup).getBounds?.();
+    if (bounds?.isValid()) {
+      mapRef.current?.fitBounds(bounds, { padding: [40, 40] });
+    }
+    const target = (layer as L.LayerGroup).getLayers?.()[0] as L.Layer & { openPopup?: () => void } | undefined;
+    target?.openPopup?.();
+  };
+
+  const focusRoute = (feature: RouteFeature) => {
+    const layer = routeLayers.current.get(String(feature.id));
+    if (!layer) return;
+    const bounds = (layer as L.FeatureGroup).getBounds?.();
+    if (bounds?.isValid()) {
+      mapRef.current?.fitBounds(bounds, { padding: [40, 40] });
+    }
+    const target = (layer as L.LayerGroup).getLayers?.()[0] as L.Layer & { openPopup?: () => void } | undefined;
+    target?.openPopup?.();
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setErrors((prev) => ({ ...prev, data: null }));
+    try {
+      if (deleteTarget.kind === 'point') {
+        await api.deletePlace(deleteTarget.id);
+        await loadPlaces();
+      } else if (deleteTarget.kind === 'zone') {
+        await api.deleteArea(deleteTarget.id);
+        await loadAreas();
+      } else {
+        await api.deleteRoute(deleteTarget.id);
+        await loadRoutes();
+      }
+    } catch (error) {
+      setError('data', error);
+    } finally {
+      setDeleteTarget(null);
+    }
+  };
+
+  const dismissIntro = () => {
+    window.localStorage.setItem('fieldmap:intro-dismissed', '1');
+    setIntroDismissed(true);
+  };
+
+  const statusLine = drawMode
+    ? `Drawing ${drawMode === 'Polygon' ? 'survey zone' : 'flight path'} · click to add points · Esc to cancel`
+    : pickMode === 'point'
+      ? 'Click the map to place the point · Esc to cancel'
+      : pickMode === 'search'
+        ? 'Click the map to set the search centre · Esc to cancel'
+        : null;
+
+  const changeTab = (tab: string) => {
+    setActiveTab(tab);
+    setErrors((prev) => ({ ...prev, plan: null, data: null, search: null }));
   };
 
   return (
@@ -541,6 +790,16 @@ export default function MapScreen() {
         className={styles.map}
         center={CENTER}
         zoom={12}
+        minZoom={10}
+        maxZoom={18}
+        zoomSnap={0.25}
+        zoomDelta={0.5}
+        wheelPxPerZoomLevel={120}
+        wheelDebounceTime={25}
+        zoomAnimation
+        fadeAnimation
+        markerZoomAnimation
+        inertia
         zoomControl={false}
         scrollWheelZoom
       >
@@ -552,231 +811,326 @@ export default function MapScreen() {
         />
         <ClickBridge onClick={handleMapClick} />
         {searchPoint && (
-          <Circle
-            center={searchPoint}
-            radius={radius}
-            pathOptions={{ color: '#7c3aed', fillOpacity: 0.06 }}
-          />
+          <>
+            <Circle
+              center={searchPoint}
+              radius={radius}
+              pathOptions={{ color: '#7c3aed', weight: 2, dashArray: '8 6', fillOpacity: 0.06 }}
+            />
+            <CircleMarker
+              center={searchPoint}
+              radius={5}
+              pathOptions={{ color: '#7c3aed', weight: 2, fillColor: '#fff', fillOpacity: 1 }}
+            />
+            <Marker
+              position={[searchPoint[0] + radius / 111320, searchPoint[1]]}
+              interactive={false}
+              icon={L.divIcon({
+                className: styles.radiusLabel,
+                html: `<span>${(radius / 1000).toFixed(1)} km radius</span>`,
+                iconSize: [90, 20],
+                iconAnchor: [45, 10],
+              })}
+            />
+          </>
         )}
-        {activeOverlays.places &&
-          nearResults.map((result) => {
-            const feature = places.find(
-              (place) => String(place.id) === String(result.id),
-            );
-            const coords = feature?.geometry.coordinates as [number, number] | undefined;
-            if (!coords) return null;
-            return (
-              <CircleMarker
-                key={`near-${result.id}`}
-                center={[coords[1], coords[0]]}
-                radius={12}
-                pathOptions={{ color: '#7c3aed', weight: 3, fillOpacity: 0 }}
-              />
-            );
-          })}
-        {activeOverlays.places &&
-          pending
-            .filter((item) => item.kind === 'place' && item.lng !== undefined && item.lat !== undefined)
-            .map((item) => (
-              <CircleMarker
-                key={item.id}
-                center={[item.lat as number, item.lng as number]}
-                radius={10}
-                pathOptions={{
-                  color: '#c98f2b',
-                  weight: 3,
-                  dashArray: '4 3',
-                  fillColor: '#c98f2b',
-                  fillOpacity: 0.6,
-                }}
-              />
-            ))}
       </MapContainer>
 
       <aside className={`${styles.panel} ${panelOpen ? '' : styles.collapsed}`}>
         <div className={styles.panelHeader}>
           <div>
-            <h1>Field Map</h1>
-            <p>Islamabad · Rawalpindi field data</p>
+            <p className={styles.eyebrow}>Field operations</p>
+            <h1>Survey Planner</h1>
+            <p className={styles.subtitle}>Drone survey planning · Islamabad / Rawalpindi</p>
           </div>
-          <span className={`${styles.badge} ${online ? styles.online : styles.offline}`}>
-            {online ? 'Online' : 'Offline'}
-          </span>
-          <button
-            type="button"
-            className={styles.collapseButton}
-            onClick={() => setPanelOpen((prev) => !prev)}
-          >
-            {panelOpen ? 'Hide' : 'Menu'}
-          </button>
+          <div className={styles.headerActions}>
+            <Badge tone={online ? 'success' : 'danger'}>{online ? 'Online' : 'Offline'}</Badge>
+            <Button variant="secondary" className={styles.menuButton} onClick={() => setPanelOpen((prev) => !prev)}>
+              {panelOpen ? 'Hide' : 'Menu'}
+            </Button>
+          </div>
         </div>
-        <div className={styles.panelBody}>
-          <section className={styles.section}>
-            <h2>Layers</h2>
-            <div className={styles.hint}>
-              Toggle Places, Areas and Routes with the control on the map.
-            </div>
-            {loading.places && <p className={styles.hint}>Loading places…</p>}
-            {errors.places && <p className={`${styles.status} ${styles.error}`}>{errors.places}</p>}
-            {loading.areas && <p className={styles.hint}>Loading areas…</p>}
-            {errors.areas && <p className={`${styles.status} ${styles.error}`}>{errors.areas}</p>}
-            {loading.routes && <p className={styles.hint}>Loading routes…</p>}
-            {errors.routes && <p className={`${styles.status} ${styles.error}`}>{errors.routes}</p>}
-          </section>
 
-          {pending.length > 0 && (
-            <section className={styles.section}>
-              <h2>Pending sync</h2>
-              <ul className={styles.pendingList}>
-                {pending.map((item) => (
-                  <li key={item.id} className={styles.pendingItem}>
-                    <span>{item.name}</span>
-                    <span>{item.kind}</span>
-                  </li>
-                ))}
-              </ul>
-              <p className={styles.hint}>These will sync when you are back online.</p>
-            </section>
+        <div className={styles.panelBody}>
+          {!introDismissed && (
+            <Card className={styles.intro}>
+              <p className={styles.introTitle}>Plan drone surveys that still work offline.</p>
+              <p className={styles.introText}>Mark launch sites and no-fly hazards, draw survey zones and flight paths, then check what is near a point in the field.</p>
+              <div className={styles.inlineActions}>
+                <Button variant="secondary" onClick={dismissIntro}>Got it</Button>
+              </div>
+            </Card>
           )}
 
-          <section className={styles.section}>
-            <h2>Add place</h2>
-            <div className={styles.field}>
-              <label htmlFor="place-name">Name</label>
-              <input
-                id="place-name"
-                value={form.name}
-                onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-              />
-            </div>
-            <div className={styles.field}>
-              <label htmlFor="place-category">Category</label>
-              <select
-                id="place-category"
-                value={form.category}
-                onChange={(e) => setForm((prev) => ({ ...prev, category: e.target.value }))}
-              >
-                <option value="site">Site</option>
-                <option value="checkpoint">Checkpoint</option>
-                <option value="hazard">Hazard</option>
-              </select>
-            </div>
-            <div className={styles.field}>
-              <label htmlFor="place-notes">Notes</label>
-              <textarea
-                id="place-notes"
-                value={form.notes}
-                onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
-              />
-            </div>
-            <div className={styles.row}>
-              <button
-                type="button"
-                className={`${styles.button} ${styles.secondary} ${pickingPlace ? styles.picking : ''}`}
-                onClick={() => setPickingPlace((prev) => !prev)}
-              >
-                {pickingPlace ? 'Click the map…' : 'Pick on map'}
-              </button>
-              <button
-                type="button"
-                className={styles.button}
-                disabled={loading.save}
-                onClick={() => void submitPlace()}
-              >
-                {loading.save ? 'Saving…' : 'Save place'}
-              </button>
-            </div>
-            {form.lat !== 0 && form.lng !== 0 && (
-              <p className={styles.hint}>
-                Point: {form.lat.toFixed(5)}, {form.lng.toFixed(5)}
-              </p>
-            )}
-          </section>
+          <Tabs value={activeTab} onValueChange={changeTab}>
+            <TabsList ariaLabel="Planner sections">
+              <TabsTab value="plan">Plan</TabsTab>
+              <TabsTab value="data">Data</TabsTab>
+              <TabsTab value="nearby">Nearby</TabsTab>
+            </TabsList>
 
-          <section className={styles.section}>
-            <h2>Draw</h2>
-            <div className={styles.row}>
-              <button type="button" className={styles.button} onClick={() => startDraw('Polygon')}>
-                Draw area
-              </button>
-              <button type="button" className={styles.button} onClick={() => startDraw('LineString')}>
-                Draw route
-              </button>
-            </div>
-          </section>
+            <TabsPanel value="plan" className={styles.tabPanel}>
+              {statusLine && <p className={styles.statusLine}>{statusLine}</p>}
 
-          <section className={styles.section}>
-            <h2>Search near</h2>
-            <div className={styles.field}>
-              <label htmlFor="radius">
-                Radius: {(radius / 1000).toFixed(1)} km
-              </label>
-              <input
-                id="radius"
-                type="range"
-                min={500}
-                max={10000}
-                step={100}
-                value={radius}
-                onChange={(e) => setRadius(Number(e.target.value))}
-              />
-            </div>
-            <div className={styles.row}>
-              <button
-                type="button"
-                className={`${styles.button} ${styles.secondary}`}
-                onClick={() => setErrors((prev) => ({ ...prev, search: 'Click the map to set a search point' }))}
-              >
-                Pick on map
-              </button>
-              <button
-                type="button"
-                className={`${styles.button} ${styles.secondary}`}
-                onClick={useGeolocation}
-              >
-                Use my location
-              </button>
-            </div>
-            {searchPoint && (
-              <div className={styles.row}>
-                <button
-                  type="button"
-                  className={styles.button}
-                  disabled={loading.search}
-                  onClick={() => void runSearch(searchPoint)}
-                >
-                  {loading.search ? 'Searching…' : 'Search here'}
-                </button>
-              </div>
-            )}
-            {loading.search && <p className={styles.hint}>Searching…</p>}
-            {errors.search && <p className={`${styles.status} ${styles.error}`}>{errors.search}</p>}
-            {errors.save && <p className={`${styles.status} ${styles.error}`}>{errors.save}</p>}
-            {nearResults.length > 0 && (
-              <ul className={styles.resultList}>
-                {nearResults.map((result) => (
-                  <li key={result.id}>
-                    <span>{result.name}</span>
-                    <span>{Math.round(result.distance_m)} m</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+              {pending.length > 0 && (
+                <Card className={styles.pendingCard}>
+                  <div className={styles.sectionHead}>
+                    <h2 className={styles.sectionTitle}>Pending sync</h2>
+                    <Badge tone="warning">{pending.length}</Badge>
+                  </div>
+                  <ul className={styles.pendingList}>
+                    {pending.map((item) => (
+                      <li key={item.id} className={styles.pendingItem}>
+                        <span>{item.name}</span>
+                        <span>{item.kind}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
+
+              {pendingDraw && (
+                <Card className={styles.drawCard}>
+                  <div className={styles.sectionHead}>
+                    <h2 className={styles.sectionTitle}>{pendingDraw.mode === 'Polygon' ? 'Save survey zone' : 'Save flight path'}</h2>
+                  </div>
+                  <div data-draw-name-wrap="true">
+                    <TextField
+                      label="Name"
+                      value={drawName}
+                      onValueChange={(value) => {
+                        setDrawName(value);
+                        setErrors((prev) => ({ ...prev, plan: null }));
+                      }}
+                      placeholder={pendingDraw.mode === 'Polygon' ? 'North field survey zone' : 'Ridge inspection path'}
+                    />
+                  </div>
+                  {errors.plan && pendingDraw && <p className={`${styles.status} ${styles.error}`}>{errors.plan}</p>}
+                  <div className={styles.inlineActions}>
+                    <Button onClick={() => void savePendingDraw()} disabled={loading.save}>{loading.save ? 'Saving…' : 'Save'}</Button>
+                    <Button variant="secondary" onClick={() => { clearDrawPreview(); setPendingDraw(null); setDrawName(''); setErrors((prev) => ({ ...prev, plan: null })); }}>Cancel</Button>
+                  </div>
+                </Card>
+              )}
+
+              {drawMode && (
+                <Card className={styles.drawCard}>
+                  <div className={styles.sectionHead}>
+                    <h2 className={styles.sectionTitle}>Drawing controls</h2>
+                    <Badge tone="warning">Active</Badge>
+                  </div>
+                  <p className={styles.hint}>Points: {drawVertexCount} · Click the map to add points</p>
+                  <p className={styles.hint}>
+                    {drawMode === 'Polygon' ? 'Need at least 3 points' : 'Need at least 2 points'}
+                  </p>
+                  <div className={styles.drawControls}>
+                    <Button onClick={finishDraw} disabled={drawVertexCount < (drawMode === 'Polygon' ? 3 : 2)}>Finish</Button>
+                    <Button variant="secondary" onClick={undoDraw} disabled={drawVertexCount === 0}>Undo last point</Button>
+                    <Button variant="ghost" onClick={cancelDraw} className={styles.drawCancel}>Cancel</Button>
+                  </div>
+                </Card>
+              )}
+
+              <section className={styles.section}>
+                <div className={styles.sectionHead}>
+                  <h2 className={styles.sectionTitle}>Add point</h2>
+                </div>
+                <TextField label="Name" value={form.name} onValueChange={(value) => { setForm((prev) => ({ ...prev, name: value })); setErrors((prev) => ({ ...prev, plan: null })); }} placeholder="F-9 launch point" />
+                <SelectField
+                  label="Category"
+                  value={form.category}
+                  onValueChange={(value) => { setForm((prev) => ({ ...prev, category: value as PlaceCategory })); setErrors((prev) => ({ ...prev, plan: null })); }}
+                  options={CATEGORY_OPTIONS}
+                />
+                <TextareaField label="Notes" value={form.notes} onValueChange={(value) => { setForm((prev) => ({ ...prev, notes: value })); setErrors((prev) => ({ ...prev, plan: null })); }} placeholder="Optional notes" />
+                <div className={styles.inlineActions}>
+                  <Button variant={pickMode === 'point' ? 'primary' : 'secondary'} onClick={() => startPick('point')}>
+                    {pickMode === 'point' ? 'Picking point…' : 'Pick point on map'}
+                  </Button>
+                  <Button onClick={() => void submitPlace()} disabled={loading.save}>{loading.save ? 'Saving…' : 'Save point'}</Button>
+                </div>
+                {form.lat !== 0 && form.lng !== 0 && (
+                  <p className={styles.hint}>Point: {form.lat.toFixed(5)}, {form.lng.toFixed(5)}</p>
+                )}
+                {errors.plan && !pendingDraw && <p className={`${styles.status} ${styles.error}`}>{errors.plan}</p>}
+              </section>
+
+              <section className={styles.section}>
+                <div className={styles.sectionHead}>
+                  <h2 className={styles.sectionTitle}>Draw on map</h2>
+                </div>
+                <div className={styles.inlineActions}>
+                  <Button variant={drawMode === 'Polygon' ? 'primary' : 'secondary'} onClick={() => startDraw('Polygon')}>Draw survey zone</Button>
+                  <Button variant={drawMode === 'LineString' ? 'primary' : 'secondary'} onClick={() => startDraw('LineString')}>Draw flight path</Button>
+                </div>
+                <p className={styles.hint}>Drawing controls appear here when active. Double-click to finish a shape.</p>
+              </section>
+            </TabsPanel>
+
+            <TabsPanel value="data" className={styles.tabPanel}>
+              {errors.data && <p className={`${styles.status} ${styles.error}`}>{errors.data}</p>}
+              <section className={styles.section}>
+                <div className={styles.sectionHead}>
+                  <h2 className={styles.sectionTitle}>Points</h2>
+                  <Badge tone="neutral">{places.length}</Badge>
+                </div>
+                {loading.places && <p className={styles.hint}>Loading points…</p>}
+                {errors.places && <p className={`${styles.status} ${styles.error}`}>{errors.places}</p>}
+                <ul className={styles.dataList}>
+                  {places.map((feature) => (
+                    <li key={String(feature.id)} className={styles.dataItem}>
+                      <button type="button" className={styles.dataMain} onClick={() => focusPlace(feature)}>
+                        <span className={styles.dataNameRow}>
+                          <i className={styles.categoryDot} style={{ background: CATEGORY_COLORS[feature.properties.category] }} />
+                          <span className={styles.dataName}>{feature.properties.name}</span>
+                        </span>
+                        <span className={styles.dataMeta}>{categoryLabel(feature.properties.category)}</span>
+                      </button>
+                      <Button
+                        variant="danger"
+                        className={styles.deleteButton}
+                        onClick={() => setDeleteTarget({ kind: 'point', id: Number(feature.id), name: feature.properties.name })}
+                      >
+                        Delete
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+
+              <section className={styles.section}>
+                <div className={styles.sectionHead}>
+                  <h2 className={styles.sectionTitle}>Survey zones</h2>
+                  <Badge tone="neutral">{areas.length}</Badge>
+                </div>
+                {loading.areas && <p className={styles.hint}>Loading survey zones…</p>}
+                {errors.areas && <p className={`${styles.status} ${styles.error}`}>{errors.areas}</p>}
+                <ul className={styles.dataList}>
+                  {areas.map((feature) => (
+                    <li key={String(feature.id)} className={styles.dataItem}>
+                      <button type="button" className={styles.dataMain} onClick={() => focusArea(feature)}>
+                        <span className={styles.dataName}>{feature.properties.name}</span>
+                        <span className={styles.dataMeta}>{(feature.properties.area_m2 / 1_000_000).toFixed(3)} km²</span>
+                      </button>
+                      <Button
+                        variant="danger"
+                        className={styles.deleteButton}
+                        onClick={() => setDeleteTarget({ kind: 'zone', id: Number(feature.id), name: feature.properties.name })}
+                      >
+                        Delete
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+
+              <section className={styles.section}>
+                <div className={styles.sectionHead}>
+                  <h2 className={styles.sectionTitle}>Flight paths</h2>
+                  <Badge tone="neutral">{routes.length}</Badge>
+                </div>
+                {loading.routes && <p className={styles.hint}>Loading flight paths…</p>}
+                {errors.routes && <p className={`${styles.status} ${styles.error}`}>{errors.routes}</p>}
+                <ul className={styles.dataList}>
+                  {routes.map((feature) => (
+                    <li key={String(feature.id)} className={styles.dataItem}>
+                      <button type="button" className={styles.dataMain} onClick={() => focusRoute(feature)}>
+                        <span className={styles.dataName}>{feature.properties.name}</span>
+                        <span className={styles.dataMeta}>{formatKm(feature.properties.length_m)}</span>
+                      </button>
+                      <Button
+                        variant="danger"
+                        className={styles.deleteButton}
+                        onClick={() => setDeleteTarget({ kind: 'flight-path', id: Number(feature.id), name: feature.properties.name })}
+                      >
+                        Delete
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </TabsPanel>
+
+            <TabsPanel value="nearby" className={styles.tabPanel}>
+              <section className={styles.section}>
+                <div className={styles.sectionHead}>
+                  <h2 className={styles.sectionTitle}>Search near</h2>
+                </div>
+                <SliderField
+                  label="Radius"
+                  value={radius}
+                  min={500}
+                  max={10000}
+                  step={100}
+                  onValueChange={setRadius}
+                  formatValue={(value) => `${(value / 1000).toFixed(1)} km`}
+                />
+                <div className={styles.inlineActions}>
+                  <Button variant={pickMode === 'search' ? 'primary' : 'secondary'} onClick={() => startPick('search')}>Pick search centre</Button>
+                  <Button variant="secondary" onClick={useGeolocation}>Use my location</Button>
+                </div>
+                {searchPoint && (
+                  <div className={styles.inlineActions}>
+                    <Button onClick={() => void runSearch(searchPoint)} disabled={loading.search}>
+                      {loading.search ? 'Searching…' : 'Search this point'}
+                    </Button>
+                  </div>
+                )}
+                {searchPoint && <p className={styles.hint}>Centre: {searchPoint[0].toFixed(5)}, {searchPoint[1].toFixed(5)}</p>}
+                {loading.search && <p className={styles.hint}>Searching…</p>}
+                {errors.search && <p className={`${styles.status} ${styles.error}`}>{errors.search}</p>}
+                {nearResults.length > 0 && (
+                  <ul className={styles.resultList}>
+                    {nearResults.map((result) => (
+                      <li key={String(result.id)}>
+                        <button
+                          type="button"
+                          className={styles.resultButton}
+                          onClick={() => {
+                            mapRef.current?.flyTo([result.lat, result.lng], 15);
+                            const marker = placeMarkers.current.get(String(result.id));
+                            marker?.openPopup();
+                          }}
+                        >
+                          <span>{result.name}</span>
+                          <span>{Math.round(result.distance_m)} m</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </TabsPanel>
+          </Tabs>
         </div>
       </aside>
 
-      {toast && <div className={styles.toast}>{toast}</div>}
-
       <div className={`${styles.legend} ${panelOpen ? '' : styles.legendLow}`}>
-        <span className={styles.legendTitle}>Places</span>
-        {Object.entries(CATEGORY_COLORS).map(([category, color]) => (
+        <span className={styles.legendTitle}>Points</span>
+        {(Object.keys(CATEGORY_COLORS) as PlaceCategory[]).map((category) => (
           <span key={category} className={styles.legendItem}>
-            <i className={styles.legendDot} style={{ background: color }} />
-            {category}
+            <i className={styles.legendDot} style={{ background: CATEGORY_COLORS[category] }} />
+            {CATEGORY_LABELS[category]}
           </span>
         ))}
       </div>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        title={deleteTarget ? `Delete ${deleteTarget.kind.replace('-', ' ')}` : 'Delete item'}
+        description={deleteTarget ? `Delete "${deleteTarget.name}"? This cannot be undone.` : ''}
+        confirmLabel="Delete"
+        onConfirm={() => void confirmDelete()}
+      />
     </div>
+  );
+}
+
+export default function MapScreen() {
+  return (
+    <ToastProvider>
+      <Screen />
+    </ToastProvider>
   );
 }

@@ -65,6 +65,9 @@ export const api = {
       },
     );
   },
+  deletePlace(id: number) {
+    return request<{ deleted: boolean; id: number }>(`/places/${id}`, { method: 'DELETE' });
+  },
   areas() {
     return request<import('./types').FeatureCollection<import('./types').AreaProperties>>(
       '/areas',
@@ -85,6 +88,9 @@ export const api = {
       `/areas/${id}/places`,
     );
   },
+  deleteArea(id: number) {
+    return request<{ deleted: boolean; id: number }>(`/areas/${id}`, { method: 'DELETE' });
+  },
   routes() {
     return request<import('./types').FeatureCollection<import('./types').RouteProperties>>(
       '/routes',
@@ -99,5 +105,13 @@ export const api = {
         body: JSON.stringify(body),
       },
     );
+  },
+  conflicts(id: number) {
+    return request<import('./types').FeatureCollection<import('./types').PlaceProperties>>(
+      `/routes/${id}/conflicts`,
+    );
+  },
+  deleteRoute(id: number) {
+    return request<{ deleted: boolean; id: number }>(`/routes/${id}`, { method: 'DELETE' });
   },
 };

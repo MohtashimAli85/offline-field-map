@@ -56,6 +56,6 @@ describe('areas (e2e)', () => {
     const names = (response.body.features as Feature[]).map(
       (feature) => feature.properties.name,
     );
-    expect(names).toContain('F-9 Park (Fatima Jinnah Park)');
+    expect(names).toContain('F-9 Park launch site');
   });
 });

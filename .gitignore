@@ -10,3 +10,6 @@ apps/web/public/swe-worker*
 START-HERE.md
 LEARNING.md
 briefs/
+.agents/
+.claude/
+skills-lock.json
