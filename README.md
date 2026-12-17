@@ -4,9 +4,13 @@ A full-stack GIS app for planning drone surveys around Islamabad and Rawalpindi.
 
 It exists so a field team can load the map once, plan a survey offline, and have edits sync when signal returns — while every layer stays small enough to walk through in a GIS / full-stack interview.
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+[![CI](https://github.com/MohtashimAli85/offline-field-map/actions/workflows/ci.yml/badge.svg)](https://github.com/MohtashimAli85/offline-field-map/actions/workflows/ci.yml)
 
-**Local links:** [web app](http://localhost:3000) · [API](http://localhost:4000) · [CI workflow](https://github.com/OWNER/REPO/actions/workflows/ci.yml). There is no hosted deployment in this repo — these are the addresses after `pnpm dev`.
+**Live demo:** [survey-planner.netlify.app](https://survey-planner.netlify.app/) · [API](https://api-eight-wine-87.vercel.app/areas)
+
+A short guide opens on the first visit. To try it offline, load the page once, wait a few seconds, then turn off your connection and reload.
+
+**Local links** (after `pnpm dev`): [web app](http://localhost:3000) · [API](http://localhost:4000/areas)
 
 ## Screenshots
 
@@ -174,7 +178,7 @@ erDiagram
   places {
     serial id PK
     text name
-    text category "site, checkpoint or hazard"
+    text category "launch_site, checkpoint or no_fly"
     text notes
     timestamptz created_at
     geometry_Point_4326 geom
@@ -197,7 +201,7 @@ Walk-through:
 
 1. `db/migrations/001_init.sql` first runs `CREATE EXTENSION IF NOT EXISTS postgis;` and then creates the three tables with `IF NOT EXISTS`.
 2. `places.geom` is `geometry(Point, 4326)`, `areas.geom` is `geometry(Polygon, 4326)` and `routes.geom` is `geometry(LineString, 4326)` — all in SRID 4326, with longitude stored before latitude.
-3. `places.category` has a check constraint for `site`, `checkpoint` and `hazard`.
+3. `places.category` has a check constraint for `launch_site`, `checkpoint` and `no_fly`. `002_drone_categories.sql` renames the original `site` and `hazard` values.
 4. Each geometry has a GIST index: `places_geom_gist`, `areas_geom_gist` and `routes_geom_gist`.
 5. `db/seed.sql` loads 15 places, 3 areas and 2 routes around Islamabad and Rawalpindi; `db/reset.sql` drops the three tables before a rebuild.
 
@@ -206,10 +210,11 @@ Walk-through:
 | Path | What it does |
 | --- | --- |
 | `db/migrations/001_init.sql` | Extension, three tables with typed geometry columns, GIST indexes |
-| `db/seed.sql` | Seed landmarks, areas and routes |
+| `db/migrations/002_drone_categories.sql` | Renames the place categories and updates the check constraint |
+| `db/seed.sql` | Seed launch sites, checkpoints, no-fly points, survey zones and flight paths |
 | `db/reset.sql` | Drops the three tables for `pnpm db:reset` |
 | `apps/api/src/main.ts` | Bootstraps NestJS and listens on `PORT` (default 4000) |
-| `apps/api/src/app.ts` | `createApp()`: CORS for `http://localhost:3000` and the global `ValidationPipe` |
+| `apps/api/src/app.ts` | `createApp()`: CORS from `CORS_ORIGIN` (default `http://localhost:3000`) and the global `ValidationPipe` |
 | `apps/api/src/app.module.ts` | Imports `DbModule`, `PlacesModule`, `AreasModule`, `RoutesModule` |
 | `apps/api/src/db.module.ts` | Global `DB_POOL` provider built from `DATABASE_URL`; closes the pool on shutdown |
 | `apps/api/src/common/geojson.ts` | Row types plus `toFeature` and `toFeatureCollection` |
@@ -279,6 +284,16 @@ pnpm build
 ## CI
 
 `.github/workflows/ci.yml` runs on push and pull request. It uses Node 24, pnpm with cache, a `postgis/postgis:18-3.6` service container on port 5432, and `DATABASE_URL` / `TEST_DATABASE_URL` environment variables so CI and local development can use different ports. The steps are `pnpm install --frozen-lockfile`, `pnpm db:migrate`, `pnpm typecheck`, `pnpm test` and `pnpm build`.
+
+## Deployment
+
+| Part | Host | Settings |
+| --- | --- | --- |
+| Web app | Netlify | Package directory `apps/web`, build `pnpm --filter @fieldmap/web build`, publish `apps/web/.next`. Set `NEXT_PUBLIC_API_URL` before building, because it is compiled into the app and the service worker. |
+| API | Vercel | Root directory `apps/api`, NestJS preset. Set `DATABASE_URL`, and `CORS_ORIGIN` to the web app URL without a trailing slash. |
+| Database | Neon | Postgres 18 with PostGIS. Run `pnpm db:migrate` and `pnpm db:seed` once with `DATABASE_URL` set to the Neon connection string. |
+
+Vercel picks the API entry point by looking for a file that imports NestJS, so `apps/api/src/main.ts` imports `@nestjs/core` directly.
 
 ## API
 
