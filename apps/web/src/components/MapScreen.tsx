@@ -164,6 +164,7 @@ function Screen() {
   const [drawName, setDrawName] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
   const drawPreviewRef = useRef<L.Layer | null>(null);
+  const searchIdRef = useRef(0);
   const tourRef = useRef<ReturnType<typeof startTour> | null>(null);
   const drawNameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -693,31 +694,40 @@ function Screen() {
   const runSearch = async (point: [number, number]) => {
     const [lat, lng] = point;
     setLoading((prev) => ({ ...prev, search: true }));
+    const searchId = ++searchIdRef.current;
     setErrors((prev) => ({ ...prev, search: null }));
-    setNearResults([]);
-    setNearEmpty(null);
     const insideMap = L.latLngBounds(MAP_BOUNDS).contains(point);
     if (insideMap) mapRef.current?.fitBounds(L.latLng(point).toBounds(radius * 2), { padding: [20, 20] });
     try {
       const data = await api.near(lat, lng, radius);
+      if (searchId !== searchIdRef.current) return;
       const results = data.features.map((feature) => {
         const [plng, plat] = feature.geometry.coordinates as [number, number];
         return { id: feature.id, ...feature.properties, lat: plat, lng: plng };
       });
       setNearResults(results);
-      if (results.length === 0) {
-        setNearEmpty(
-          insideMap
+      setNearEmpty(
+        results.length > 0
+          ? null
+          : insideMap
             ? `No points within ${(radius / 1000).toFixed(1)} km. Try a larger radius or another centre.`
             : 'This location is outside the Islamabad / Rawalpindi map, and no points are nearby. Click “Pick search centre” and choose a place on the map.',
-        );
-      }
+      );
     } catch (error) {
+      if (searchId !== searchIdRef.current) return;
+      setNearResults([]);
+      setNearEmpty(null);
       setError('search', error);
     } finally {
-      setLoading((prev) => ({ ...prev, search: false }));
+      if (searchId === searchIdRef.current) setLoading((prev) => ({ ...prev, search: false }));
     }
   };
+
+  useEffect(() => {
+    if (!searchPoint) return;
+    const timer = setTimeout(() => void runSearch(searchPoint), 300);
+    return () => clearTimeout(timer);
+  }, [radius]);
 
   const useGeolocation = () => {
     setPickMode(null);
@@ -1099,15 +1109,8 @@ function Screen() {
                   <Button variant="secondary" onClick={useGeolocation}>Use my location</Button>
                 </div>
                 {pickMode === 'search' && statusLine && <p className={styles.statusLine}>{statusLine}</p>}
-                {searchPoint && (
-                  <div className={styles.inlineActions}>
-                    <Button onClick={() => void runSearch(searchPoint)} disabled={loading.search}>
-                      {loading.search ? 'Searching…' : 'Search this point'}
-                    </Button>
-                  </div>
-                )}
                 {searchPoint && <p className={styles.hint}>Centre: {searchPoint[0].toFixed(5)}, {searchPoint[1].toFixed(5)}</p>}
-                {loading.search && <p className={styles.hint}>Searching…</p>}
+                {loading.search && nearResults.length === 0 && !nearEmpty && <p className={styles.hint}>Searching…</p>}
                 {errors.search && <p className={`${styles.status} ${styles.error}`}>{errors.search}</p>}
                 {nearEmpty && <p className={styles.statusLine} role="status">{nearEmpty}</p>}
                 {nearResults.length > 0 && (

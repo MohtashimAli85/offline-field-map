@@ -105,7 +105,7 @@ sequenceDiagram
 Walk-through:
 
 1. A map click or `navigator.geolocation` sets `searchPoint`; the slider sets `radius`.
-2. `Search here` calls `api.near(lat, lng, radius)`, which builds `/places/near?lat=&lng=&radius=`.
+2. Setting the point searches straight away, and changing the radius searches again after 300 ms. Each search calls `api.near(lat, lng, radius)`, which builds `/places/near?lat=&lng=&radius=`.
 3. `NearQueryDto` validates latitude, longitude and `radius` between 1 and 50000; the UI only offers 500–10000 m.
 4. `PlacesService.near` filters with `ST_DWithin` on geography, computes `distance_m` with `ST_Distance`, and sorts by it.
 5. The results are drawn as a radius circle, purple rings and a distance list.

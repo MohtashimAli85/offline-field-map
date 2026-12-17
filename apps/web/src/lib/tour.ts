@@ -44,7 +44,7 @@ const STEPS: TourStep[] = [
     popover: {
       title: '4. Find what is nearby',
       description:
-        'Set a radius, pick a centre on the map or use your location, then search. Results are listed nearest first.',
+        'Pick a centre on the map or use your location. Results are listed nearest first and update when you change the radius.',
     },
   },
   {
